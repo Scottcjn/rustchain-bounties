@@ -190,7 +190,8 @@ def gh_headers() -> dict:
 
 
 def fetch_pr_comments(repo: str, pr_number: str) -> list:
-    """Fetch all issue comments and maintainer PR review bodies on a PR."""
+    """Fetch all issue comments and maintainer PR review bodies on a PR,
+    sorted chronologically so the latest directive always wins."""
     comments = []
     for endpoint in ("issues", "pulls"):
         sub = "comments" if endpoint == "issues" else "reviews"
@@ -199,20 +200,23 @@ def fetch_pr_comments(repo: str, pr_number: str) -> list:
             url = f"{GITHUB_API}/repos/{repo}/{endpoint}/{pr_number}/{sub}"
             resp = requests.get(url, headers=gh_headers(), params={"per_page": 100, "page": page})
             resp.raise_for_status()
-            batch = resp.json()
-            if not batch:
+            raw_batch = resp.json()
+            if not raw_batch:
                 break
             if endpoint == "pulls":
                 # Only accept submitted reviews from maintainers, never dismissed or non-collaborator reviews
                 batch = [
-                    r for r in batch
+                    r for r in raw_batch
                     if (r.get("state") or "").upper() in ("APPROVED", "COMMENTED")
                     and (r.get("author_association") or "").upper() in ("OWNER", "MEMBER", "COLLABORATOR")
                 ]
+            else:
+                batch = raw_batch
             comments.extend(batch)
-            if len(batch) < 100:
+            if len(raw_batch) < 100:
                 break
             page += 1
+    comments.sort(key=lambda c: c.get("created_at") or c.get("submitted_at") or "")
     return comments
 
 
