@@ -59,7 +59,7 @@ class FakeApi:
             if isinstance(self.cap_lookup_result, Exception):
                 raise self.cap_lookup_result
             return self.cap_lookup_result
-        if "/pulls/" in path and path.endswith("/reviews"):
+        if "/pulls/" in path and "/reviews" in path:
             return [{
                 "user": {"login": self.author},
                 "body": SUBSTANTIVE_BODY,
