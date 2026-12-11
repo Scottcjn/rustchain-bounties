@@ -86,6 +86,32 @@ def api(path, method="GET", data=None, strict=False):
         if strict: raise ApiError(f"{method} {path} failed: {e.__class__.__name__}: {e}") from e
         raise
 
+def _paginated(path, max_pages=10):
+    """Follow the Link header until every page of a list endpoint is read.
+
+    The reviews and inline-comment reads decide WHO was first and WHETHER a
+    review is substantive — money decisions. Both read one page only: a PR
+    with more than 100 reviews (or inline comments) hides everyone past page
+    1, so the real first reviewer can be reported as "someone else" and a
+    valid claim closed with a rubber-stamp verdict, on a green run (#16471
+    silent-success class). Truncation at max_pages fails loud rather than
+    pretending completeness.
+    """
+    out, page = [], 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        chunk = api(f"{path}{sep}page={page}", strict=True)
+        if not isinstance(chunk, list):
+            raise ApiError(f"paginated read returned non-list: {path} page {page}")
+        out.extend(chunk)
+        if len(chunk) < 100:
+            return out
+        page += 1
+        if page > max_pages:
+            print(f"::warning::paginated read truncated at {max_pages} pages: {path}",
+                  file=sys.stderr)
+            return out
+
 def bounty_is_open():
     """True only if the bounty this gate pays from is still open.
 
@@ -441,7 +467,7 @@ def main():
                 quiet); return
     if native_wallet(body) is False:
         close(NUM,"🤖 Gate: payout must be a **native RTC wallet** (`RTC…`) — RTC has no off-ramp, no Solana/ETH bridge. Reopen with a native wallet."); return
-    reviews=api(f"/repos/{target}/pulls/{pr}/reviews")
+    reviews=_paginated(f"/repos/{target}/pulls/{pr}/reviews?per_page=100")
     if reviews is None and not claim_repo:
         # The default target was an assumption, not a statement by the
         # claimant. Before giving up, honour a repo named in prose
@@ -452,7 +478,7 @@ def main():
         if cand and cand.lower() != target.split("/")[1].lower():
             owner = TARGET.split("/")[0]
             alt = f"{owner}/{cand}"
-            alt_reviews = api(f"/repos/{alt}/pulls/{pr}/reviews")
+            alt_reviews = _paginated(f"/repos/{alt}/pulls/{pr}/reviews?per_page=100")
             if alt_reviews is not None:
                 target, reviews = alt, alt_reviews
     if reviews is None:
@@ -467,8 +493,7 @@ def main():
     # adjudicating on a false "zero inline comments". Reported by @bgrubbs1
     # under #16471; same remedy as the cap lookup below.
     try:
-        inl = api(f"/repos/{target}/pulls/{pr}/comments?per_page=100",
-                  strict=True) or []
+        inl = _paginated(f"/repos/{target}/pulls/{pr}/comments?per_page=100") or []
     except ApiError as e:
         print(f"gate: inline-comment lookup failed, refusing to adjudicate: {e}",
               file=sys.stderr)
