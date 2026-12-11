@@ -112,7 +112,13 @@ def test_closed_bounty_never_says_rtc_pending():
 
 def test_unreadable_bounty_lookup_fails_closed():
     """A failed lookup is not permission to keep promising money."""
-    _, fake = run_gate(bounty_raises=True)
+    mod = load_gate()
+    mod.NUM, mod.REPO, mod.TARGET = "42", "Scottcjn/rustchain-bounties", "Scottcjn/Rustchain"
+    fake = FakeApi(bounty_raises=True)
+    fake.ApiError = mod.ApiError
+    mod.api = fake
+    with pytest.raises(mod.ApiError):
+        mod.main()
     assert fake.labels == [] and fake.comments == []
 
 
