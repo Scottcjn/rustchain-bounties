@@ -37,6 +37,8 @@ def run_payout(issue, pr=None):
             out = json.dumps([{"number": issue["number"], "title": issue["title"],
                                "labels": [{"name": n} for n in issue["labels"]]}]
                              if "--label" in args else [])
+        elif args[:3] == ["gh", "issue", "view"] and args[-1] == "state":
+            out = json.dumps({"state": "OPEN"})  # the pool's bounty issue is open
         elif args[:3] == ["gh", "issue", "view"]:
             out = json.dumps({"body": issue["body"], "comments": issue["comments"],
                               "author": {"login": issue["author"]}})
@@ -63,7 +65,10 @@ def run_payout(issue, pr=None):
             pass
 
     env = {"GITHUB_TOKEN": "t", "RTC_ADMIN_KEY": "k", "RTC_VPS_HOST": "node.test",
-           "GH_REPO": "Scottcjn/rustchain-bounties"}
+           "GH_REPO": "Scottcjn/rustchain-bounties",
+           # Both pools point at an issue the fake reports OPEN, so these tests
+           # exercise the per-claim guards, not the pool-closed refusal.
+           "REVIEW_BOUNTY_ISSUE": "73", "DOCSTRING_BOUNTY_ISSUE": "999"}
     with mock.patch.dict(os.environ, env), \
          mock.patch("subprocess.run", fake_run), \
          mock.patch("http.client.HTTPSConnection", FakeConn), \
