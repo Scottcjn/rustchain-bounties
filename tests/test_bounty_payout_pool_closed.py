@@ -62,16 +62,23 @@ def _run_script(review_state, env_extra=None):
             return _Result("")
         raise AssertionError(f"unexpected gh call: {args}")
 
-    class _Resp:
-        """Stand-in for the node: accepts the transfer and reports it pending."""
-        def __init__(self, req):
-            transfers.append(json.loads(req.data))
-        def read(self):
-            return json.dumps({"ok": True, "phase": "pending", "confirms_in_hours": 24}).encode()
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
+    class _Conn:
+        """Stand-in for the node's authenticated HTTPS connection: accepts the
+        transfer and reports it pending."""
+        def __init__(self, host, port=None, timeout=None, context=None):
+            self.sock = None
+        def connect(self):
+            pass
+        def request(self, method, path, body=None, headers=None):
+            transfers.append(json.loads(body))
+        def getresponse(self):
+            class _R:
+                status = 200
+                def read(self):
+                    return json.dumps({"ok": True, "phase": "pending", "confirms_in_hours": 24}).encode()
+            return _R()
+        def close(self):
+            pass
 
     env = {"GITHUB_TOKEN": "dummy", "RTC_ADMIN_KEY": "dummy", "RTC_VPS_HOST": "127.0.0.1",
            "GH_REPO": "owner/repo", "RATE_RTC": "3", "MAX_PER_RUN": "40",
@@ -83,7 +90,7 @@ def _run_script(review_state, env_extra=None):
     rc = 0
     with patch.dict(os.environ, env, clear=False), \
          patch.object(subprocess, "run", side_effect=fake_run), \
-         patch("urllib.request.urlopen", side_effect=lambda req, **kw: _Resp(req)), \
+         patch("http.client.HTTPSConnection", _Conn), \
          patch("time.sleep", lambda *_: None), \
          redirect_stdout(out):
         try:
