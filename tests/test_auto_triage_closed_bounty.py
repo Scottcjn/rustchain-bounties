@@ -90,7 +90,6 @@ class MainRefusesEligibilityOnClosedBounty(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False), \
              mock.patch.object(atc, "_gh_request", side_effect=fake_request), \
              mock.patch.object(atc, "_gh_paginated", side_effect=fake_paginated), \
-             mock.patch.object(atc, "_fetch_star_cache", return_value=({}, {})), \
              redirect_stdout(out), redirect_stderr(err):
             rc = atc.main()
         return rc, out.getvalue(), err.getvalue()
