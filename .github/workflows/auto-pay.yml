@@ -30,8 +30,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pr_json=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
-            -H "Accept: application/vnd.github+json" 2>/dev/null || echo '[]')
+          # This step used to fall back to an empty list on ANY failure, so a
+          # 403/5xx on this lookup read as "no associated PR", the run exited 0
+          # and the merged PR was never paid (#16471 silent-success class).
+          # The exit code is now captured and the branch fails red instead.
+          if ! pr_json=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            -H "Accept: application/vnd.github+json" 2>/dev/null); then
+            echo "::error::Could not resolve PR for ${{ github.sha }} — the merged PR was NOT paid. Retrying on the next push."
+            exit 1
+          fi
           number=$(echo "$pr_json" | jq -r '.[0].number // empty')
           author=$(echo "$pr_json" | jq -r '.[0].user.login // empty')
           echo "number=${number}" >> "$GITHUB_OUTPUT"

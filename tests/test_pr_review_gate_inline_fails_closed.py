@@ -49,7 +49,7 @@ class FakeApi:
         if method == "PATCH":
             self.patches.append(data)
             return {}
-        if "/pulls/" in path and path.endswith("/reviews"):
+        if "/pulls/" in path and "/reviews" in path:
             return [{
                 "user": {"login": AUTHOR},
                 "body": SHORT_BODY,
