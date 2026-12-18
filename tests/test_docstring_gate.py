@@ -226,5 +226,105 @@ class UntrustedMarkerTests(unittest.TestCase):
         self.assertEqual(dg.docstring_rtc_this_week("someone"), 2.5)
 
 
+class PaginationTests(unittest.TestCase):
+    """Bounty #17054 (maintainer-filed): the weekly-cap lookups each read
+    exactly one page (per_page=100). A marker pushed off page 1 by 100+ newer
+    comments on the claim, or more than 100 verified claims inside the 7-day
+    window, silently contributed 0 to prior earnings and the cap failed open.
+    Both lookups now follow pagination and fail closed when the walk cannot
+    reach every record.
+    """
+
+    def setUp(self):
+        self._gh = dg.gh
+
+    def tearDown(self):
+        dg.gh = self._gh
+
+    BOT = "github-actions[bot]"
+
+    @staticmethod
+    def _c(login, amount):
+        return {"user": {"login": login}, "body": f"<!-- rtc-payout-amount: {amount} -->"}
+
+    def _paginate_fake(self, pages_map, total_count=None):
+        """gh fake: search returns pages_map[("search", page)], comments
+        return pages_map[("comments", number, page)]."""
+        def fake(args, default=None, strict=False):
+            joined = " ".join(args)
+            page = 1
+            for a in args:
+                if a.startswith("page="):
+                    page = int(a.split("=", 1)[1])
+            if "search/issues" in joined:
+                items = pages_map[("search", page)]
+                return {
+                    "items": items,
+                    "total_count": total_count if total_count is not None
+                    else sum(len(v) for k, v in pages_map.items() if k[0] == "search"),
+                    "incomplete_results": False,
+                }
+            if "/comments" in joined:
+                number = int(joined.split("/issues/")[1].split("/")[0])
+                return pages_map[("comments", number, page)]
+            return default
+        dg.gh = fake
+
+    def test_marker_on_comment_page_two_is_counted(self):
+        """The #17054 probe: 150 newer comments push the gate marker off
+        page 1. The old code read only page 1 and saw no marker."""
+        filler = [self._c("chatty-user", 0) for _ in range(150)]
+        self._paginate_fake({
+            ("search", 1): [{"number": 901, "body": ""}],
+            ("comments", 901, 1): filler,
+            ("comments", 901, 2): [self._c(self.BOT, 5.0)],
+        })
+        self.assertEqual(dg.docstring_rtc_this_week("someone"), 5.0)
+
+    def test_verified_claim_beyond_first_search_page_is_counted(self):
+        """More than 100 verified claims in the window: the 101st used to be
+        invisible to the sum."""
+        first = [{"number": 800 + i, "body": ""} for i in range(100)]
+        second = [{"number": 950, "body": ""}]
+        pages = {("search", 1): first, ("search", 2): second}
+        for it in first + second:
+            pages[("comments", it["number"], 1)] = [self._c(self.BOT, 1.0)]
+        self._paginate_fake(pages)
+        self.assertEqual(dg.docstring_rtc_this_week("someone"), 101.0)
+
+    def test_search_shortfall_fails_closed(self):
+        """total_count promises more than the pages deliver: GhError, not a
+        silently low sum."""
+        self._paginate_fake({
+            ("search", 1): [{"number": 901, "body": ""}],
+            ("search", 2): [],
+        }, total_count=250)
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("someone")
+
+    def test_comments_pagination_stops_at_short_page(self):
+        """A thread that ends on a partial page must not be walked forever."""
+        calls = []
+
+        def fake(args, default=None, strict=False):
+            joined = " ".join(args)
+            page = 1
+            for a in args:
+                if a.startswith("page="):
+                    page = int(a.split("=", 1)[1])
+            if "search/issues" in joined:
+                return {"items": [{"number": 901, "body": ""}],
+                        "total_count": 1, "incomplete_results": False}
+            if "/comments" in joined:
+                calls.append(page)
+                if page == 1:
+                    return [self._c(self.BOT, 2.0)] + [self._c("x", 0)] * 99
+                return [self._c(self.BOT, 3.0)]
+            return default
+        dg.gh = fake
+        self.assertEqual(dg.docstring_rtc_this_week("someone"), 3.0)
+        self.assertEqual(calls, [1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()
