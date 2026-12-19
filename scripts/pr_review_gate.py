@@ -457,7 +457,15 @@ def main():
                 target, reviews = alt, alt_reviews
     if reviews is None:
         _unresolved(f"🤖 Gate: couldn't read reviews for {target}#{pr} (private/deleted?). Flagged for human review.", quiet); return
-    rv=[r for r in reviews if r.get("submitted_at")]
+    # A DISMISSED review must not establish first-reviewer position. GitHub's
+    # list-reviews endpoint keeps dismissed reviews in the list (state
+    # "DISMISSED", original submitted_at/body intact), so filtering on
+    # submitted_at alone resurrects a review a maintainer explicitly threw
+    # out -- dismiss-stale-approvals on a new push, or a manual dismissal.
+    # It then closes the first live substantive reviewer's valid claim as
+    # "first reviewed by <dismissed reviewer>", and pays the dismissed
+    # reviewer 3 RTC if they claim. Both verdicts are wrong on a green run.
+    rv=[r for r in reviews if r.get("submitted_at") and r.get("state")!="DISMISSED"]
     rv.sort(key=lambda r:r["submitted_at"])
     # Inline comments are money-decision evidence: is_substantive_review()
     # treats inline_count > 0 as a positive signal, so a failed read that
