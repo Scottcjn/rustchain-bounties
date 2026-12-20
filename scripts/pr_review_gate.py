@@ -465,8 +465,13 @@ def main():
     # It then closes the first live substantive reviewer's valid claim as
     # "first reviewed by <dismissed reviewer>", and pays the dismissed
     # reviewer 3 RTC if they claim. Both verdicts are wrong on a green run.
-    rv=[r for r in reviews if r.get("submitted_at") and r.get("state")!="DISMISSED"]
-    rv.sort(key=lambda r:r["submitted_at"])
+    # Keep both all reviews and live (non-DISMISSED) reviews sorted by
+    # submitted_at. Repos auto-dismiss approvals on new pushes, so if a
+    # dismissed substantive review would change who was first, route to
+    # `needs-human` instead of paying or closing.
+    all_rv=[r for r in reviews if r.get("submitted_at")]
+    all_rv.sort(key=lambda r:r["submitted_at"])
+    rv=[r for r in all_rv if r.get("state")!="DISMISSED"]
     # Inline comments are money-decision evidence: is_substantive_review()
     # treats inline_count > 0 as a positive signal, so a failed read that
     # silently became [] could drop a real first substantive reviewer (paying
@@ -505,10 +510,23 @@ def main():
     # reviewer. If a review has no inline comments, run it through
     # is_substantive_review(); if it has any inline comments, it is
     # substantive by definition.
+    all_substantive = [r for r in all_rv if is_substantive_review(
+        r, inline_count=author_inline.get(r["user"]["login"], 0)
+    )]
+    first_with_dismissed = all_substantive[0]["user"]["login"] if all_substantive else None
     substantive = [r for r in rv if is_substantive_review(
         r, inline_count=author_inline.get(r["user"]["login"], 0)
     )]
     first = substantive[0]["user"]["login"] if substantive else None
+    if first_with_dismissed != first:
+        _unresolved(
+            f"🤖 Gate (Bounty #73): {target}#{pr} has an earlier dismissed substantive "
+            f"review by **{first_with_dismissed}** (first live substantive reviewer: "
+            f"**{first or 'none'}**). Because approvals are auto-dismissed on new pushes, "
+            f"holding for a human instead of paying or closing.",
+            quiet,
+        )
+        return
     body_len = next((len(r.get("body") or "") for r in rv if r["user"]["login"]==author), 0)
     inline = author_inline.get(author, 0)
     if first != author:
