@@ -2,6 +2,8 @@
 Tests for RustChainWallet.
 """
 
+import json
+
 import pytest
 from click.testing import CliRunner
 
@@ -360,4 +362,44 @@ class TestCliWalletSendValidation:
         )
         assert result.exit_code == 1
         assert "amount must be a positive integer" in result.output
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+class TestCliWalletCreate:
+    """Regression tests: `wallet create` must actually derive a wallet."""
+
+    @pytest.fixture
+    def runner(self):
+        return CliRunner()
+
+    def test_create_default_12_words_succeeds(self, runner):
+        """Default `wallet create` exits 0 and renders a 12-word wallet."""
+        result = runner.invoke(cli_main, ["wallet", "create"])
+        assert result.exit_code == 0, result.output
+        assert "Address:      RTC" in result.output
+        assert "Seed Phrase (12 words):" in result.output
+        assert "SAVE YOUR SEED PHRASE" in result.output
+
+    def test_create_24_words_succeeds(self, runner):
+        """`--words 24` exits 0 and renders a 24-word wallet."""
+        result = runner.invoke(cli_main, ["wallet", "create", "--words", "24"])
+        assert result.exit_code == 0, result.output
+        assert "Seed Phrase (24 words):" in result.output
+
+    def test_create_json_output_is_valid(self, runner):
+        """`--json` emits a parseable v1 export with an RTC address."""
+        result = runner.invoke(cli_main, ["wallet", "create", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["version"] == 1
+        assert data["address"].startswith("RTC")
+        assert len(data["address"]) == 3 + 40
+        assert len(data["seed_phrase"]) == 12
+
+    def test_create_invalid_word_count_errors_cleanly(self, runner):
+        """Unsupported word count exits 1 with a clean message, no traceback."""
+        result = runner.invoke(cli_main, ["wallet", "create", "--words", "10"])
+        assert result.exit_code == 1
+        assert "--words must be 12 or 24" in result.output
+        assert "Traceback" not in result.output
         assert result.exception is None or isinstance(result.exception, SystemExit)
