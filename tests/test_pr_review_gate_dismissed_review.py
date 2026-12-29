@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Regression tests for #16471: dismissed-review handling in pr_review_gate.
 
 GitHub's list-reviews endpoint keeps dismissed reviews in the list with
