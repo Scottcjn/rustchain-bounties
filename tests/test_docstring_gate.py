@@ -271,28 +271,36 @@ class PaginationTests(unittest.TestCase):
     def _c(login, amount):
         return {"user": {"login": login}, "body": f"<!-- rtc-payout-amount: {amount} -->"}
 
-    def _paginate_fake(self, pages_map, total_count=None):
+    def _paginate_fake(self, pages_map, total_count=None, incomplete=False):
         """gh fake: search returns pages_map[("search", page)], comments
-        return pages_map[("comments", number, page)]."""
+        return pages_map[("comments", number, page)]. Records every `gh`
+        argument list so tests can assert the shape of the calls too.
+        A page key missing from the map returns `[]` (a normal short page),
+        so an over-long walk ends instead of KeyError-ing; cap-path tests
+        pass pages that are actually full."""
+        calls = []
+
         def fake(args, default=None, strict=False):
+            calls.append(args)
             joined = " ".join(args)
             page = 1
             for a in args:
                 if a.startswith("page="):
                     page = int(a.split("=", 1)[1])
             if "search/issues" in joined:
-                items = pages_map[("search", page)]
+                items = pages_map.get(("search", page), [])
                 return {
                     "items": items,
                     "total_count": total_count if total_count is not None
                     else sum(len(v) for k, v in pages_map.items() if k[0] == "search"),
-                    "incomplete_results": False,
+                    "incomplete_results": incomplete,
                 }
             if "/comments" in joined:
                 number = int(joined.split("/issues/")[1].split("/")[0])
-                return pages_map[("comments", number, page)]
+                return pages_map.get(("comments", number, page), [])
             return default
         dg.gh = fake
+        return calls
 
     def test_marker_on_comment_page_two_is_counted(self):
         """The #17054 probe: 150 newer comments push the gate marker off
@@ -304,6 +312,53 @@ class PaginationTests(unittest.TestCase):
             ("comments", 901, 2): [self._c(self.BOT, 5.0)],
         })
         self.assertEqual(dg.docstring_rtc_this_week("someone"), 5.0)
+
+    def test_paginated_lookups_read_via_get(self):
+        """The review's fix-check: the paginated reads must carry `-X GET`.
+
+        `gh api` auto-switches to POST when parameters are present, so the
+        missing flag made every comment read a POST creating a comment (no
+        body -> 422 -> GhError -> every claim held needs-human; the gate
+        stopped deciding anything). The old tests mocked gh() and never
+        checked its arguments, which is how the bug got through.
+        """
+        calls = self._paginate_fake({
+            ("search", 1): [{"number": 901, "body": ""}],
+            ("comments", 901, 1): [self._c(self.BOT, 1.0)],
+        })
+        self.assertEqual(dg.docstring_rtc_this_week("someone"), 1.0)
+        api_calls = [a for a in calls if a[:2] == ["api", "-X"] or a[0] == "api"]
+        self.assertTrue(api_calls, "expected gh api calls were recorded")
+        for a in api_calls:
+            self.assertEqual(a[1:3], ["-X", "GET"],
+                             f"gh api call missing -X GET (POST would create a comment): {a}")
+
+    def test_comments_tail_probe_fails_closed_when_still_full(self):
+        """A full page past the cap is an unknown tail: GhError, not the
+        truncated list the docstring claims fails closed. The tail probe
+        (page COMMENTS_MAX_PAGES+1) itself returns a full page."""
+        full = [self._c("x", 0)] * 100
+        self._paginate_fake({
+            ("search", 1): [{"number": 901, "body": ""}],
+            ("comments", 901, 1): full,
+            ("comments", 901, 2): full,
+        })
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("someone")
+
+    def test_search_incomplete_through_cap_fails_closed(self):
+        """incomplete_results=True keeps the walk going: a short-but-
+        incomplete page is NOT the end (the walk continues to page 2), and
+        an incomplete result at the SEARCH_ISSUES_MAX_PAGES cap is unknown
+        earnings -> GhError, not a truncated sum."""
+        self._paginate_fake(
+            {("search", 1): [self._c("x", 0) for _ in range(100)],
+             ("search", 2): []},
+            total_count=200,
+            incomplete=True,
+        )
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("someone")
 
     def test_verified_claim_beyond_first_search_page_is_counted(self):
         """More than 100 verified claims in the window: the 101st used to be
