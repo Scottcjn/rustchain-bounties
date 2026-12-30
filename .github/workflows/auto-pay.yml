@@ -36,7 +36,7 @@ jobs:
           # The exit code is now captured and the branch fails red instead.
           if ! pr_json=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
             -H "Accept: application/vnd.github+json" 2>/dev/null); then
-            echo "::error::Could not resolve PR for ${{ github.sha }} — the merged PR was NOT paid. Retrying on the next push."
+            echo "::error::Could not resolve PR for ${{ github.sha }} — the merged PR was NOT paid. Re-run this workflow to retry (it triggers on push: [main] only; nothing else retries a failed run)."
             exit 1
           fi
           number=$(echo "$pr_json" | jq -r '.[0].number // empty')

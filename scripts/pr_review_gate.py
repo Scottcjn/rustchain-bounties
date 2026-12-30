@@ -94,13 +94,26 @@ def _paginated(path, max_pages=10):
     with more than 100 reviews (or inline comments) hides everyone past page
     1, so the real first reviewer can be reported as "someone else" and a
     valid claim closed with a rubber-stamp verdict, on a green run (#16471
-    silent-success class). Truncation at max_pages fails loud rather than
-    pretending completeness.
+    silent-success class). Truncation at max_pages prints a warning and
+    returns the truncated list. A 404 on page 1 returns None ("no reviews
+    here") so callers can fall back; later pages keep the strict read.
     """
     out, page = [], 1
     while True:
         sep = "&" if "?" in path else "?"
-        chunk = api(f"{path}{sep}page={page}", strict=True)
+        try:
+            chunk = api(f"{path}{sep}page={page}", strict=True)
+        except ApiError as e:
+            # A first-page 404 (PR not in this repo) is "no reviews here",
+            # NOT "could not read". The reviews call sites keep their
+            # `if reviews is None` fallbacks alive: the prose-repo rescue and
+            # the needs-human hold. Without this the strict read raises on
+            # the 404, the fallback branches are dead code, and the gate
+            # crashes (gate-processed added before the exception, so the
+            # claim is then skipped on later sweeps with no verdict).
+            if page == 1 and "HTTP 404" in str(e):
+                return None
+            raise
         if not isinstance(chunk, list):
             raise ApiError(f"paginated read returned non-list: {path} page {page}")
         out.extend(chunk)
@@ -111,6 +124,17 @@ def _paginated(path, max_pages=10):
             print(f"::warning::paginated read truncated at {max_pages} pages: {path}",
                   file=sys.stderr)
             return out
+
+
+def _paginated_or_hold(path, max_pages=10):
+    """_paginated() for the inline-comment read: a first-page 404 (None) is
+    "no comments here", not a failed read, so it stays a legitimate zero;
+    ApiError (transport, later page) holds the claim in main() instead of
+    adjudicating on a partial read."""
+    out = _paginated(path, max_pages)
+    if out is None:
+        return []
+    return out
 
 def bounty_is_open():
     """True only if the bounty this gate pays from is still open.
@@ -493,7 +517,7 @@ def main():
     # adjudicating on a false "zero inline comments". Reported by @bgrubbs1
     # under #16471; same remedy as the cap lookup below.
     try:
-        inl = _paginated(f"/repos/{target}/pulls/{pr}/comments?per_page=100") or []
+        inl = _paginated_or_hold(f"/repos/{target}/pulls/{pr}/comments?per_page=100")
     except ApiError as e:
         print(f"gate: inline-comment lookup failed, refusing to adjudicate: {e}",
               file=sys.stderr)
