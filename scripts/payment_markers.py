@@ -56,15 +56,19 @@ _PAYOUT_LINE_RE = re.compile(
 # Fenced code (``` or ~~~). A marker quoted inside a code block is a quotation,
 # not a record. An unterminated fence runs to the end of the body, as it
 # renders on GitHub.
-# Fenced code. A fence opened with n backticks (or tildes, n>=3) closes only
-# at a line of n OR MORE of the SAME character, as GitHub renders it; an
-# unterminated fence runs to the end of the text. The regex this replaces
-# captured exactly three characters of each fence (`{3}`), so a 4-backtick
-# outer fence wrapping an inner 3-backtick block paired the two openings and
-# left the block's tail — quoted markers included — parsed as live prose
-# (#16471 silent-success class). Matching uses _FENCE_LINE_RE; stripping is
-# _strip_fenced_code below, because "close at n-or-more" is not a regex.
-_FENCE_LINE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
+# Fenced code, paired the way GitHub (CommonMark) renders it:
+#   - a fence opens with n >= 3 backticks or tildes;
+#   - a backtick fence whose info string holds a backtick is not a fence at
+#     all (it is inline code that happens to start a line);
+#   - it closes only at a line of n OR MORE of the SAME character with nothing
+#     after it but spaces, so "```python" inside a block does not close it;
+#   - an unterminated fence runs to the end of the text.
+# The regex this replaces captured exactly three characters of each fence, so
+# a 4-backtick outer fence wrapping an inner 3-backtick block paired the two
+# openings and left the block's tail, quoted markers included, parsed as live
+# prose (#16471 silent-success class). Stripping is _strip_fenced_code below,
+# because "close at n-or-more" is not a regex.
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 
 
 # A Markdown blockquote line (`> ...`, nested `>> ...` included).
@@ -90,11 +94,11 @@ def strip_quoted_and_code(body) -> str:
 
 
 def _strip_fenced_code(text: str) -> str:
-    """Remove fenced code blocks, honouring fence length like GitHub does.
+    """Remove fenced code blocks, pairing fences as GitHub renders them.
 
-    A fence of n>=3 backticks (or tildes) opens a block that closes at the
-    first following line consisting of n-or-more of the SAME character; an
-    unterminated fence runs to the end of the text, as it renders.
+    See the rules above _FENCE_LINE_RE. Both directions matter here: a quoted
+    marker read as live makes an unpaid claim look paid, and live text read
+    as quoted hides a real record.
     """
     out = []
     open_fence = None  # (char, length) while inside a fence
@@ -102,14 +106,12 @@ def _strip_fenced_code(text: str) -> str:
         m = _FENCE_LINE_RE.match(line)
         if open_fence is not None:
             char, length = open_fence
-            if m and m.group(2)[0] == char and len(m.group(2)) >= length:
+            if (m and m.group(1)[0] == char and len(m.group(1)) >= length
+                    and not m.group(2).strip()):
                 open_fence = None
             continue
-        if m:
-            # GitHub: an info string on a backtick fence may itself contain
-            # backticks only if they are shorter than the fence; keeping it
-            # simple, any matched opening line opens the fence.
-            open_fence = (m.group(2)[0], len(m.group(2)))
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            open_fence = (m.group(1)[0], len(m.group(1)))
             continue
         out.append(line)
     return "\n".join(out)
