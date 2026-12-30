@@ -50,6 +50,7 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
         # The `if ! gh api ...; then` guard must exist and the branch must
         # exit 1 (red), not echo '[]' and fall through to success.
         self.assertRegex(script, r"if pr_json=\$\(gh api")
+        self.assertIn("sleep $((attempt * 5))", script)
         self.assertIn("exit 1", script)
         # gh's own error must reach the log, and the workflow expressions
         # must arrive through env, not be pasted into the script text.
@@ -85,6 +86,10 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
                          for line in text.splitlines())
 
     def _run_resolve(self, bindir, out):
+        # The step sleeps between attempts; a stub keeps the tests fast.
+        sleep_stub = Path(bindir) / "sleep"
+        sleep_stub.write_text("#!/bin/sh\nexit 0\n")
+        sleep_stub.chmod(0o755)
         script = self._resolve_script()
         run = script[script.index("run: |") + len("run: |"):]
         run = self._bash_dedent(run)
@@ -93,8 +98,7 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
              f'GITHUB_OUTPUT="{out}"; export GITHUB_OUTPUT; {run}'],
             capture_output=True, text=True,
             env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
-                 "REPO": "Scottcjn/rustchain-bounties", "SHA": "deadbeef",
-                 "RETRY_DELAY": "0"})
+                 "REPO": "Scottcjn/rustchain-bounties", "SHA": "deadbeef"})
 
     def test_lookup_success_writes_outputs_and_continues(self):
         """The guard must not break the happy path: a succeeding `gh` writes
@@ -103,7 +107,7 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
             bindir = Path(td) / "bin"
             bindir.mkdir()
             gh_stub = bindir / "gh"
-            gh_stub.write_text('#!/bin/sh\necho \'[{"number":42,"user":{"login":"alice"}}]\'\n')
+            gh_stub.write_text('#!/bin/sh\necho \'[{"number":42,"merged_at":"2026-01-01T00:00:00Z","user":{"login":"alice"}}]\'\n')
             gh_stub.chmod(0o755)
             out = Path(td) / "gh_out.txt"
             proc = self._run_resolve(bindir, out)
@@ -130,7 +134,7 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
                 "#!/bin/sh\n"
                 f'n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{count}"\n'
                 'if [ "$n" -lt 3 ]; then echo "HTTP 502" >&2; exit 1; fi\n'
-                'echo \'[{"number":7,"user":{"login":"bob"}}]\'\n'))
+                'echo \'[{"number":7,"merged_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}}]\'\n'))
             proc = self._run_resolve(bindir, out)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(count.read_text().strip(), "3")
@@ -150,15 +154,56 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
             self.assertEqual(count.read_text().strip(), "3")
             self.assertFalse(out.exists() and "number=" in out.read_text())
 
+    def _counting_stub(self, td, replies):
+        """gh stub that prints replies[n-1] on call n (last one repeats)."""
+        count = Path(td) / "count"
+        lines = ["#!/bin/sh",
+                 f'n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{count}"']
+        for i, reply in enumerate(replies, 1):
+            cond = f'[ "$n" -eq {i} ]' if i < len(replies) else "true"
+            lines.append(f"if {cond}; then printf '%s' '{reply}'; exit 0; fi")
+        bindir, out = self._stub(td, "\n".join(lines) + "\n")
+        return bindir, out, count
+
     def test_non_list_response_is_red_not_no_pr(self):
-        """gh exits 0 but returns an error object or nothing: that is not
-        'no associated PR', so it must not exit green."""
-        for payload in ('{"message":"Server Error"}', ""):
+        """gh exits 0 but returns an error object, nothing, or two documents:
+        that is not 'no associated PR'. It is retried, then fails red."""
+        for payload in ('{"message":"Server Error"}', "", '{"message":"e"}[]'):
             with tempfile.TemporaryDirectory() as td:
-                bindir, out = self._stub(td, f"#!/bin/sh\nprintf '%s' '{payload}'\n")
+                bindir, out, count = self._counting_stub(td, [payload])
                 proc = self._run_resolve(bindir, out)
                 self.assertEqual(proc.returncode, 1, payload)
+                self.assertEqual(count.read_text().strip(), "3", payload)
                 self.assertIn("NOT paid", proc.stdout + proc.stderr)
+
+    def test_bad_reply_then_good_list_resolves(self):
+        with tempfile.TemporaryDirectory() as td:
+            bindir, out, count = self._counting_stub(td, [
+                '{"message":"Server Error"}',
+                '[{"number":9,"merged_at":"2026-01-01T00:00:00Z","user":{"login":"cy"}}]'])
+            proc = self._run_resolve(bindir, out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(count.read_text().strip(), "2")
+            self.assertIn("number=9", out.read_text())
+
+    def test_open_pr_listed_first_is_not_the_one_paid(self):
+        with tempfile.TemporaryDirectory() as td:
+            bindir, out, _ = self._counting_stub(td, [
+                '[{"number":1,"merged_at":null,"user":{"login":"open"}},'
+                '{"number":2,"merged_at":"2026-01-01T00:00:00Z","user":{"login":"merged"}}]'])
+            proc = self._run_resolve(bindir, out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("number=2", out.read_text())
+            self.assertIn("author=merged", out.read_text())
+
+    def test_only_open_prs_means_nothing_to_pay(self):
+        with tempfile.TemporaryDirectory() as td:
+            bindir, out, _ = self._counting_stub(td, [
+                '[{"number":1,"merged_at":null,"user":{"login":"open"}}]'])
+            proc = self._run_resolve(bindir, out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("nothing to pay", proc.stdout)
+            self.assertNotIn("number=1", out.read_text())
 
     def test_empty_list_is_still_no_pr_and_green(self):
         with tempfile.TemporaryDirectory() as td:
@@ -231,6 +276,67 @@ class FenceLengthParsing(unittest.TestCase):
         pm = _markers()
         body = f"~~~ a`b\n{self.M}\n~~~\n"
         self.assertFalse(pm.body_records_payment(body))
+
+    def test_longer_closer_closes_and_text_after_it_is_live(self):
+        pm = _markers()
+        body = f"```\nquoted\n`````\n{self.M}\n"
+        self.assertTrue(pm.body_records_payment(body))
+
+    def test_other_fence_character_does_not_close(self):
+        pm = _markers()
+        body = f"```\nx\n~~~\n{self.M}\n```\n"
+        self.assertFalse(pm.body_records_payment(body))
+
+    def test_deeply_indented_fence_inside_a_block_does_not_close(self):
+        """A closer may sit at most 3 columns right of its opener."""
+        pm = _markers()
+        for inner in ("    ```", "\t```"):
+            body = f"```\ndoc:\n{inner}\n{self.M}\n```\n"
+            self.assertFalse(pm.body_records_payment(body), repr(inner))
+
+    def test_fence_inside_a_list_item_still_closes(self):
+        pm = _markers()
+        body = f"10. step\n\n    ```\n    a\n    ```\n\n{self.M}\n"
+        self.assertTrue(pm.body_records_payment(body))
+
+    def test_non_breaking_space_after_fence_is_not_a_closer(self):
+        pm = _markers()
+        body = f"```\na\n```\u00a0\n{self.M}\n```\n"
+        self.assertFalse(pm.body_records_payment(body))
+
+    def test_crlf_bodies_pair_the_same_way(self):
+        pm = _markers()
+        body = f"````\r\n```\r\n{self.M}\r\n```\r\n````\r\n"
+        self.assertFalse(pm.body_records_payment(body))
+        self.assertTrue(pm.body_records_payment(body + self.M + "\r\n"))
+
+
+class DirectiveCallerUsesTheSameFenceRules(unittest.TestCase):
+    """find_payment_directive is the caller that moves money, so the fence
+    rules are checked through it too."""
+
+    D = "Payment: 500 RTC"
+
+    def _find(self):
+        scripts = str(REPO_ROOT / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        return _load("auto_pay_sweep", REPO_ROOT / "scripts" / "auto-pay.py").find_payment_directive
+
+    def test_quoted_directives_do_not_pay(self):
+        find = self._find()
+        for body in (
+            f"````markdown\n```\n{self.D}\n```\nend\n````\n",
+            f"```\nexample:\n```python\n{self.D}\n```\n",
+            f"```\ndoc:\n    ```\n{self.D}\n```\n",
+            f"````\r\n```\r\n{self.D}\r\n```\r\n````\r\n",
+        ):
+            self.assertIsNone(find(body), repr(body))
+
+    def test_live_directive_after_a_closed_block_pays(self):
+        find = self._find()
+        self.assertEqual(find(f"```\nquoted\n```\n{self.D}\n"), 500.0)
+        self.assertEqual(find(f"```pip install x``` worked.\n\n{self.D}\n"), 500.0)
 
 
 if __name__ == "__main__":
