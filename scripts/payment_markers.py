@@ -54,10 +54,24 @@ _HTML_MARKER_RE = re.compile(
 _PAYOUT_LINE_RE = re.compile(
     r"^💸 \*\*" + re.escape(MARKER) + r"\*\* — payout ", re.MULTILINE)
 # Fenced code (``` or ~~~). A marker quoted inside a code block is a quotation,
-# not a record. An unterminated fence runs to the end of the body, as it
-# renders on GitHub.
-_FENCE_RE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)",
-                       re.MULTILINE | re.DOTALL)
+# not a record. Fences are paired by these CommonMark rules:
+#   - a fence opens with n >= 3 backticks or tildes;
+#   - a backtick fence whose info string holds a backtick is not a fence at
+#     all (it is inline code that happens to start a line);
+#   - it closes only at a line of n OR MORE of the SAME character, with
+#     nothing after it but spaces or tabs, and indented at most 3 columns
+#     more than its opener, so neither "```python" nor a deeply indented
+#     "```" inside a block closes it;
+#   - an unterminated fence runs to the end of the text.
+# The regex this replaces captured exactly three characters of each fence, so
+# a 4-backtick outer fence wrapping an inner 3-backtick block paired the two
+# openings and left the block's tail, quoted markers included, parsed as live
+# prose (#16471 silent-success class).
+#
+# This is a line scanner, not a Markdown parser. Known gaps, the same as
+# before this change: a fence opened on a list-marker line ("- ```"), HTML
+# blocks and comments, indented code blocks, and lazy blockquote lines.
+_FENCE_LINE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 
 
 # A Markdown blockquote line (`> ...`, nested `>> ...` included).
@@ -77,16 +91,44 @@ def strip_quoted_and_code(body) -> str:
     """
     if not isinstance(body, str):
         return ""
-    text = _FENCE_RE.sub("", body.replace("\r\n", "\n"))
+    text = _strip_fenced_code(body.replace("\r\n", "\n"))
     text = _QUOTE_LINE_RE.sub("", text)
     return _INLINE_CODE_RE.sub("", text)
+
+
+def _strip_fenced_code(text: str) -> str:
+    """Remove fenced code blocks, pairing fences by the rules above
+    _FENCE_LINE_RE.
+
+    Both directions matter here: a quoted marker read as live makes an unpaid
+    claim look paid (or runs a quoted directive), and live text read as quoted
+    hides a real record.
+    """
+    out = []
+    open_fence = None  # (char, length, indent) while inside a fence
+    for line in text.split("\n"):
+        m = _FENCE_LINE_RE.match(line)
+        if m:
+            indent = len(m.group(1).expandtabs(4))
+            char, run, rest = m.group(2)[0], len(m.group(2)), m.group(3)
+        if open_fence is not None:
+            if (m and char == open_fence[0] and run >= open_fence[1]
+                    and not rest.strip(" \t")
+                    and indent <= open_fence[2] + 3):
+                open_fence = None
+            continue
+        if m and not (char == "`" and "`" in rest):
+            open_fence = (char, run, indent)
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def body_records_payment(body) -> bool:
     """True if `body` carries a structured payment marker (author NOT checked)."""
     if not isinstance(body, str) or MARKER not in body:
         return False
-    text = _FENCE_RE.sub("", body.replace("\r\n", "\n"))
+    text = _strip_fenced_code(body.replace("\r\n", "\n"))
     return bool(_HTML_MARKER_RE.search(text) or _PAYOUT_LINE_RE.search(text))
 
 
