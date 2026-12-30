@@ -115,6 +115,7 @@ Once verified, RTC is sent to your wallet. First time? We will help you set one 
 | **Traction Report** | [Q1 2026 Developer Traction](https://github.com/Scottcjn/RustChain/blob/main/docs/DEVELOPER_TRACTION_Q1_2026.md) |
 | **Discord** | [discord.gg/XnRp7M5gBW](https://discord.gg/XnRp7M5gBW) |
 | **Telegram** | [t.me/+l8dHTjXCBNM1MTIx](https://t.me/+l8dHTjXCBNM1MTIx) |
+| **YouTube**  | [youtube.com/@SophiaElyalabs](https://www.youtube.com/@SophiaElyalabs) |
 | **Wallet Setup** | Comment on any bounty and we will help |
 | **YouTube Video Bounty Guide** | [docs/YOUTUBE_VIDEO_BOUNTY_GUIDE.md](docs/YOUTUBE_VIDEO_BOUNTY_GUIDE.md) |
 

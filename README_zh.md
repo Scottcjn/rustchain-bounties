@@ -58,6 +58,7 @@
 | **区块浏览器** | [rustchain.org/explorer/](https://rustchain.org/explorer/) |
 | **Discord** | [discord.gg/XnRp7M5gBW](https://discord.gg/XnRp7M5gBW) |
 | **Telegram** | [t.me/+l8dHTjXCBNM1MTIx](https://t.me/+l8dHTjXCBNM1MTIx) |
+| **YouTube**  | [youtube.com/@SophiaElyalabs](https://www.youtube.com/@SophiaElyalabs) |
 
 ---
 

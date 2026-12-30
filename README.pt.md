@@ -82,6 +82,7 @@ Após verificação, o RTC é enviado para sua carteira. Primeiro? Nós o ajudar
 | **Relatório de Tração** | [Q1 2026 Developer Traction](https://github.com/Scottcjn/RustChain/blob/main/docs/DEVELOPER_TRACTION_Q1_2026.md) |
 | **Discord**      | [discord.gg/XnRp7M5gBW](https://discord.gg/XnRp7M5gBW) |
 | **Telegram**      | [t.me/+l8dHTjXCBNM1MTIx](https://t.me/+l8dHTjXCBNM1MTIx) |
+| **YouTube**       | [youtube.com/@SophiaElyalabs](https://www.youtube.com/@SophiaElyalabs) |
 | **Configuração de Carteira** | Comente em qualquer recompensa e nós o ajudaremos |
 
 ## Estatísticas
