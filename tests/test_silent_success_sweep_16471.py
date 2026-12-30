@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -64,27 +65,64 @@ class AutoPayWorkflowResolveStep(unittest.TestCase):
         self.assertNotIn("|| echo '[]'", script)
 
     def test_lookup_failure_actually_fails_in_a_shell(self):
-        """Execute the resolve step with a failing `gh`: it must exit non-zero."""
+        """Execute the resolve step with a failing `gh`: it must exit non-zero.
+
+        The step still carries `${{ github.repository }}` and `${{ github.sha }}`
+        expressions, so they are substituted before bash sees the script —
+        otherwise bash exits 1 with "bad substitution" before `gh` is ever
+        called, and "NOT paid" is found only inside bash's own error message.
+        The stub dir and output file live in a `tempfile.TemporaryDirectory`
+        (not `REPO_ROOT/.git/...`, which is a FILE in a git worktree, and not
+        a fixed /tmp path that can collide).
+        """
         script = self._resolve_script()
         run = script[script.index("run: |") + len("run: |"):]
         run = "\n".join(line[10:] if line.startswith(" " * 10) else line.lstrip()
                         for line in run.splitlines())
-        bindir = REPO_ROOT / ".git" / "_testbin_gh"
-        bindir.mkdir(parents=True, exist_ok=True)
-        gh_stub = bindir / "gh"
-        gh_stub.write_text("#!/bin/sh\nexit 1\n")
-        gh_stub.chmod(0o755)
-        out = Path("/tmp/_auto_pay_resolve_out.txt")
-        proc = subprocess.run(
-            ["bash", "-e", "-c",
-             f'GITHUB_OUTPUT="{out}"; export GITHUB_OUTPUT; {run}'],
-            capture_output=True, text=True,
-            env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
-                 "GITHUB_SHA": "deadbeef",
-                 "GITHUB_REPOSITORY": "Scottcjn/rustchain-bounties"})
+        run = run.replace("${{ github.repository }}", "Scottcjn/rustchain-bounties")
+        run = run.replace("${{ github.sha }}", "deadbeef")
+        with tempfile.TemporaryDirectory() as td:
+            bindir = Path(td) / "bin"
+            bindir.mkdir()
+            gh_stub = bindir / "gh"
+            gh_stub.write_text("#!/bin/sh\nexit 1\n")
+            gh_stub.chmod(0o755)
+            out = Path(td) / "gh_out.txt"
+            proc = subprocess.run(
+                ["bash", "-e", "-c",
+                 f'GITHUB_OUTPUT="{out}"; export GITHUB_OUTPUT; {run}'],
+                capture_output=True, text=True,
+                env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
         self.assertEqual(proc.returncode, 1,
                          f"resolve step should fail red on lookup error: {proc.stderr}")
         self.assertIn("NOT paid", proc.stdout + proc.stderr)
+
+    def test_lookup_success_writes_outputs_and_continues(self):
+        """The guard must not break the happy path: a succeeding `gh` writes
+        number=/author= to $GITHUB_OUTPUT and exits 0."""
+        script = self._resolve_script()
+        run = script[script.index("run: |") + len("run: |"):]
+        run = "\n".join(line[10:] if line.startswith(" " * 10) else line.lstrip()
+                        for line in run.splitlines())
+        run = run.replace("${{ github.repository }}", "Scottcjn/rustchain-bounties")
+        run = run.replace("${{ github.sha }}", "deadbeef")
+        with tempfile.TemporaryDirectory() as td:
+            bindir = Path(td) / "bin"
+            bindir.mkdir()
+            gh_stub = bindir / "gh"
+            gh_stub.write_text('#!/bin/sh\necho \'[{"number":42,"user":{"login":"alice"}}]\'\n')
+            gh_stub.chmod(0o755)
+            out = Path(td) / "gh_out.txt"
+            proc = subprocess.run(
+                ["bash", "-e", "-c",
+                 f'GITHUB_OUTPUT="{out}"; export GITHUB_OUTPUT; {run}'],
+                capture_output=True, text=True,
+                env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            contents = out.read_text()
+            self.assertIn("number=42", contents)
+            self.assertIn("author=alice", contents)
+            self.assertIn("Resolved PR #42 by alice", proc.stdout)
 
 
 class FenceLengthParsing(unittest.TestCase):
