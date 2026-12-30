@@ -172,8 +172,11 @@ class UntrustedMarkerTests(unittest.TestCase):
         return {"user": {"login": login}, "body": f"<!-- rtc-payout-amount: {amount} -->"}
 
     def test_spoofed_marker_alone_does_not_count(self):
+        # Only an untrusted marker in the thread: the claim's earnings are
+        # UNKNOWN (no trusted marker), so this is a hold, not a 0 (#17054).
         self._one_claim([self._c("random-user", 40)])
-        self.assertEqual(dg.docstring_rtc_this_week("victim"), 0.0)
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("victim")
 
     def test_genuine_bot_marker_counts(self):
         self._one_claim([self._c(self.BOT, 5)])
@@ -195,9 +198,24 @@ class UntrustedMarkerTests(unittest.TestCase):
 
     def test_lookalike_and_missing_author_are_untrusted(self):
         self._one_claim([self._c("github-actions-bot", 9), self._c("scottcjn-fan", 9),
-                         {"body": "<!-- rtc-payout-amount: 9 -->"},
-                         {"user": None, "body": "<!-- rtc-payout-amount: 9 -->"}])
-        self.assertEqual(dg.docstring_rtc_this_week("someone"), 0.0)
+                        {"body": "<!-- rtc-payout-amount: 9 -->"},
+                        {"user": None, "body": "<!-- rtc-payout-amount: 9 -->"}])
+        # No trusted marker anywhere in the thread -> unknown earnings, hold.
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("someone")
+
+    def test_verified_claim_without_trusted_marker_is_held_not_zeroed(self):
+        """#17054: a verified prior claim whose thread carries no trusted
+        marker has UNKNOWN earnings (the marker may be past the reachable
+        pages, or the claim may have no marker yet). Adding 0 for it is the
+        same fail-open shape the single-page lookups had; the gate must hold
+        (GhError -> needs-human) instead of pricing it at zero."""
+        self._one_claim([self._c("random-user", 40)])
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("victim")
+        # ... and a claim WITH a trusted marker still counts, same thread shape.
+        self._one_claim([self._c(self.BOT, 5)])
+        self.assertEqual(dg.docstring_rtc_this_week("someone"), 5.0)
 
     def test_maintainer_marker_counts_and_graphql_shape_is_read(self):
         self._one_claim([{"author": {"login": "Scottcjn"},
@@ -210,14 +228,20 @@ class UntrustedMarkerTests(unittest.TestCase):
         for bad in ("...", "1.2.3", "."):
             self._one_claim([self._c(self.BOT, 5), self._c(self.BOT, bad)])
             self.assertEqual(dg.docstring_rtc_this_week("someone"), 5.0, bad)
+            # Only an unparseable trusted marker in the thread: no usable
+            # figure -> unknown earnings, hold (not 0, #17054).
             self._one_claim([self._c(self.BOT, bad)])
-            self.assertEqual(dg.docstring_rtc_this_week("someone"), 0.0, bad)
+            with self.assertRaises(dg.GhError, msg=bad):
+                dg.docstring_rtc_this_week("someone")
 
     def test_author_key_wins_over_user_key_like_the_payout_runner(self):
         c = {"author": {"login": "attacker"}, "user": {"login": self.BOT},
              "body": "<!-- rtc-payout-amount: 9 -->"}
         self._one_claim([c])
-        self.assertEqual(dg.docstring_rtc_this_week("someone"), 0.0)
+        # author wins over user: the trusted login is "attacker" (untrusted),
+        # so the claim's earnings are unknown -> hold (not 0, #17054).
+        with self.assertRaises(dg.GhError):
+            dg.docstring_rtc_this_week("someone")
 
     def test_last_trusted_marker_wins_like_the_payout_runner(self):
         """bounty_payout.py pays the LAST trusted marker; the cap must count the

@@ -112,6 +112,12 @@ def paginate_search_issues(query):
     `per_page=100` is the API maximum. When total_count exceeds what the
     pages delivered, the excess claims are unknown earnings, so this raises
     GhError instead of returning a truncated sum.
+
+    A page that reports incomplete_results=True keeps the walk going: the
+    API flags the result set as possibly truncated, so "we got some items"
+    is not "we got everything". If the walk still ends on an incomplete
+    page (or the cap is reached with a shortfall), that is an unknown-earnings
+    state and raises GhError.
     """
     items = []
     total_count = None
@@ -134,24 +140,33 @@ def paginate_search_issues(query):
                     f"{len(items)} items were reachable within "
                     f"{SEARCH_ISSUES_MAX_PAGES} pages")
             return items
-        if page == SEARCH_ISSUES_MAX_PAGES and len(items) < total_count:
-            raise GhError(
-                f"search/issues hit the {SEARCH_ISSUES_MAX_PAGES}-page cap with "
-                f"{len(items)} of {total_count} items")
+        if page == SEARCH_ISSUES_MAX_PAGES:
+            if len(items) < total_count:
+                raise GhError(
+                    f"search/issues hit the {SEARCH_ISSUES_MAX_PAGES}-page cap with "
+                    f"{len(items)} of {total_count} items")
+            if incomplete:
+                raise GhError(
+                    f"search/issues stayed incomplete through the "
+                    f"{SEARCH_ISSUES_MAX_PAGES}-page cap; {len(items)} items "
+                    f"are reachable but the walk cannot prove completeness")
     return items
 
 
 def paginate_issue_comments(repo, number):
-    """All comments on an issue, following Link pagination.
+    """All comments on an issue, following pagination.
 
-    Fails closed (GhError) when the {n}-commented first page is followed by
-    fewer reachable pages than the comment count implies, so a marker pushed
-    off page 1 cannot read as "no marker" and zero out the claim's earnings.
+    Fails closed (GhError) when the walk cannot reach every page: a marker
+    pushed off page 1 must not read as "no marker" and zero out the claim's
+    earnings.  The `{n}`-commented first page is followed by the remaining
+    pages; if a full page is followed by another full page past the
+    {COMMENTS_MAX_PAGES}-page cap, that is an unknown-tail state and raises
+    GhError rather than returning a silently truncated list.
     """
     comments = []
     for page in range(1, COMMENTS_MAX_PAGES + 1):
         page_comments = gh(
-            ["api", f"/repos/{repo}/issues/{number}/comments",
+            ["api", "-X", "GET", f"/repos/{repo}/issues/{number}/comments",
              "-f", "per_page=100", "-f", f"page={page}"],
             [], strict=True) or []
         comments.extend(page_comments)
@@ -159,9 +174,13 @@ def paginate_issue_comments(repo, number):
             return comments
     # The final page was full: either the thread ended exactly there or more
     # comments exist. One more (cheap) fetch distinguishes the two.
-    tail = gh(["api", f"/repos/{repo}/issues/{number}/comments",
+    tail = gh(["api", "-X", "GET", f"/repos/{repo}/issues/{number}/comments",
                "-f", "per_page=100", "-f", f"page={COMMENTS_MAX_PAGES + 1}"],
               [], strict=True) or []
+    if len(tail) == 100:
+        raise GhError(
+            f"issue #{number} comments hit the {COMMENTS_MAX_PAGES}-page cap "
+            f"with a full final page; more comments may be unreachable")
     comments.extend(tail)
     return comments
 
@@ -361,8 +380,19 @@ def docstring_rtc_this_week(author):
         # and failing the cap open.
         cs = paginate_issue_comments(REPO, it["number"])
         amt = trusted_payout_amount(cs)
-        if amt is not None:
-            total += amt
+        if amt is None:
+            # A verified claim whose comment thread carries no trusted marker
+            # is UNKNOWN earnings, not zero: the marker may be pushed off a
+            # page the walk could not read, or the claim may simply have no
+            # marker yet (the gate posts one at verification). #17054 asked
+            # for exactly this hold: adding 0 for it is the same fail-open
+            # shape as the single-page reads. main() catches the GhError and
+            # holds the claim on `needs-human`.
+            raise GhError(
+                f"verified claim #{it['number']} carries no trusted payout "
+                f"marker; its prior earnings are unknown, so the "
+                f"{MAX_RTC_PER_WEEK:g} RTC/week cap cannot be honoured")
+        total += amt
     return round(total, 2)
 
 
