@@ -53,7 +53,7 @@ def _run(claimant, reviews):
                 "body": "I reviewed PR #42. Wallet: RTC" + "a" * 40,
                 "user": {"login": claimant},
             }
-        if method == "GET" and path == "/repos/Scottcjn/Rustchain/pulls/42/reviews":
+        if method == "GET" and path.startswith("/repos/Scottcjn/Rustchain/pulls/42/reviews"):
             return [dict(r) for r in reviews]
         if method == "GET" and path.startswith("/repos/Scottcjn/Rustchain/pulls/42/comments"):
             return []

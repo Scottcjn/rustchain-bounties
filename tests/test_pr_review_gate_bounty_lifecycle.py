@@ -68,7 +68,7 @@ class FakeApi:
             if "created:%3E%3D" in path or "created:>=" in path:
                 return {"total_count": self.claims_24h}
             return {"total_count": self.total_claims}
-        if "/pulls/" in path and path.endswith("/reviews"):
+        if "/pulls/" in path and "/reviews" in path:
             return [{"user": {"login": self.author}, "body": SUBSTANTIVE_BODY,
                      "submitted_at": "2026-08-01T00:00:00Z"}]
         if "/pulls/" in path and "/comments" in path:
