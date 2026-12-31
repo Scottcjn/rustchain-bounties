@@ -29,16 +29,35 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
           # This step used to fall back to an empty list on ANY failure, so a
           # 403/5xx on this lookup read as "no associated PR", the run exited 0
           # and the merged PR was never paid (#16471 silent-success class).
-          # The exit code is now captured and the branch fails red instead.
-          if ! pr_json=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
-            -H "Accept: application/vnd.github+json" 2>/dev/null); then
-            echo "::error::Could not resolve PR for ${{ github.sha }} — the merged PR was NOT paid. Re-run this workflow to retry (it triggers on push: [main] only; nothing else retries a failed run)."
+          # Now: up to three attempts, gh's own error stays in the log, and a
+          # lookup that never returns a JSON list fails the run red. A reply
+          # that is not a list (an error object, an empty body) is retried
+          # like any other failure.
+          pr_json=""
+          for attempt in 1 2 3; do
+            if pr_json=$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
+              -H "Accept: application/vnd.github+json") \
+              && printf '%s' "$pr_json" | jq -se 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1; then
+              break
+            fi
+            pr_json=""
+            echo "PR lookup attempt ${attempt} of 3 failed."
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          if [ -z "$pr_json" ]; then
+            echo "::error::Could not resolve PR for ${SHA} - the merged PR was NOT paid. Re-run this workflow to retry (it triggers on push: [main] only; nothing else retries a failed run)."
             exit 1
           fi
+          # Only a merged PR can be the one this push came from.
+          pr_json=$(printf '%s' "$pr_json" | jq -c '[.[] | select(.merged_at != null)]')
           number=$(echo "$pr_json" | jq -r '.[0].number // empty')
           author=$(echo "$pr_json" | jq -r '.[0].user.login // empty')
           echo "number=${number}" >> "$GITHUB_OUTPUT"
