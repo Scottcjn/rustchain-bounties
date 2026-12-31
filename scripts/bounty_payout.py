@@ -472,11 +472,23 @@ def resolve_wallet(issue_body, comments, claimant_login=None):
         return claimant_login, "handle"
     return None, None
 def _list(extra):
+    """Enumerate open issues, failing closed on unusable CLI output.
+
+    A `gh` process that exits 0 but emits blank/whitespace-only or malformed
+    JSON produced an authoritative empty candidate set: the run printed
+    "0 candidate issues ... 0 paid" and exited green while every eligible
+    payout was silently skipped. A successful empty enumeration is the JSON
+    document `[]`; anything else is an enumeration failure, not an empty set.
+    """
+    raw = gh(["issue","list","-R",REPO,"--state","open",
+              "--json","number,title,labels"]+extra)
+    if not raw or not raw.strip():
+        raise GhError("gh issue list returned empty stdout (expected JSON array)")
     try:
-        return json.loads(gh(["issue","list","-R",REPO,"--state","open",
-                              "--json","number,title,labels"]+extra) or "[]")
-    except json.JSONDecodeError:
-        return []
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise GhError(f"gh issue list returned malformed JSON ({e}); "
+                      f"output head: {raw[:120]!r}") from e
 
 # Candidate set = every gate-labelled claim UNION a recent-window sweep.
 #
