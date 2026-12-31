@@ -1,0 +1,28 @@
+name: rustchain-miner tests
+
+on:
+  pull_request:
+    paths:
+      - 'rustchain-miner/**'
+      - '.github/workflows/rustchain-miner-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'rustchain-miner/**'
+      - '.github/workflows/rustchain-miner-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rustchain-miner
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
