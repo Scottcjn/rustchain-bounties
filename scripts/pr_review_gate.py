@@ -94,8 +94,10 @@ def _paginated(path, max_pages=10):
     with more than 100 reviews (or inline comments) hides everyone past
     page 1, so the real first reviewer can be reported as "someone else"
     and a valid claim closed with a rubber-stamp verdict, on a green run
-    (#16471 silent-success class). Truncation at max_pages prints a warning
-    and returns the truncated list. A 404 on page 1 returns None ("no
+    (#16471 silent-success class). Hitting max_pages raises ApiError, as
+    #17232 does for the weekly-cap walks: a truncated list is an unknown
+    tail, not proof the reviewer list is complete — judging a partial list
+    can miss the real first reviewer. A 404 on page 1 returns None ("no
     reviews here") so callers can fall back; later pages keep the strict
     read.
     """
@@ -122,19 +124,24 @@ def _paginated(path, max_pages=10):
             return out
         page += 1
         if page > max_pages:
-            print(f"::warning::paginated read truncated at {max_pages} pages: {path}",
-                  file=sys.stderr)
-            return out
+            raise ApiError(
+                f"paginated read hit the {max_pages}-page cap with a full "
+                f"page {max_pages}: {path} — {len(out)} items read and more "
+                f"may be unreachable")
 
 
 def _paginated_or_hold(path, max_pages=10):
-    """_paginated() for the inline-comment read: a first-page 404 (None) is
-    "no comments here", not a failed read, so it stays a legitimate zero;
-    ApiError (transport, later page) holds the claim in main() instead of
-    adjudicating on a partial read."""
+    """_paginated() for the inline-comment read: every failure mode — 404,
+    403, 5xx, page cap — stays a failed read that holds the claim for a
+    human in main(). Unlike the reviews read, a 404 here does NOT collapse
+    to "no comments": by the time this read runs the target repo is already
+    resolved, so a 404 means the endpoint itself is unreadable. When an
+    earlier review carried ONLY inline comments, a silent [] would
+    rubber-stamp the first-reviewer decision on an unreadable body
+    (@Scottcjn's bob/alice case)."""
     out = _paginated(path, max_pages)
     if out is None:
-        return []
+        raise ApiError(f"GET {path} -> HTTP 404 (inline comments unreadable)")
     return out
 
 def bounty_is_open():
@@ -492,7 +499,14 @@ def main():
                 quiet); return
     if native_wallet(body) is False:
         close(NUM,"🤖 Gate: payout must be a **native RTC wallet** (`RTC…`) — RTC has no off-ramp, no Solana/ETH bridge. Reopen with a native wallet."); return
-    reviews=_paginated(f"/repos/{target}/pulls/{pr}/reviews?per_page=100")
+    try:
+        reviews=_paginated(f"/repos/{target}/pulls/{pr}/reviews?per_page=100")
+    except ApiError as e:
+        # 403/5xx/page-cap are unreadable, not "no reviews here": fall into
+        # the None path below (prose rescue, then the needs-human hold)
+        # instead of crashing after gate-processed was added.
+        print(f"gate: reviews lookup failed: {e}", file=sys.stderr)
+        reviews=None
     if reviews is None and not claim_repo:
         # The default target was an assumption, not a statement by the
         # claimant. Before giving up, honour a repo named in prose
@@ -503,10 +517,22 @@ def main():
         if cand and cand.lower() != target.split("/")[1].lower():
             owner = TARGET.split("/")[0]
             alt = f"{owner}/{cand}"
-            alt_reviews = _paginated(f"/repos/{alt}/pulls/{pr}/reviews?per_page=100")
+            try:
+                alt_reviews = _paginated(f"/repos/{alt}/pulls/{pr}/reviews?per_page=100")
+            except ApiError as e:
+                # A failed rescue read is a failed read, not "not found":
+                # hold the claim instead of crashing after gate-processed.
+                print(f"gate: prose-repo reviews lookup failed: {e}",
+                      file=sys.stderr)
+                alt_reviews = None
             if alt_reviews is not None:
                 target, reviews = alt, alt_reviews
     if reviews is None:
+        # Reviews unreadable for ANY reason (403 rate-limit, 5xx, a page-cap
+        # raise, or a 404 in both repos): the first-reviewer decision cannot
+        # be made. Hold for a human — crashing here would run after
+        # gate-processed was added, stranding the claim with no verdict on
+        # every later sweep and in the backfill.
         _unresolved(f"🤖 Gate: couldn't read reviews for {target}#{pr} (private/deleted?). Flagged for human review.", quiet); return
     # A DISMISSED review must not establish first-reviewer position. GitHub's
     # list-reviews endpoint keeps dismissed reviews in the list (state

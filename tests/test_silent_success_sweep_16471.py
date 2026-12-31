@@ -564,6 +564,143 @@ class GatePaginatesMoneyReads(unittest.TestCase):
         self.assertTrue(any("inline review comments" in p for p in posts), posts)
         self.assertFalse(any("verified eligible" in p for p in posts), posts)
 
+    def _bob_case(self, mod, inline_api):
+        """Scottcjn's simulation: alice is the first substantive reviewer
+        (short body, NO inline comments of her own), and an earlier bob
+        review carries ONLY inline comments. With the inline read failing,
+        bob's comments are invisible — the gate must HOLD for a human, not
+        rubber-stamp alice on an unreadable list."""
+        mod.NUM, mod.REPO, mod.TARGET = "42", "Scottcjn/rustchain-bounties", "Scottcjn/Rustchain"
+        posts = []
+
+        def fake_api(path, method="GET", data=None, strict=False):
+            if method == "POST" and path.endswith("/comments"):
+                posts.append(data["body"]); return {}
+            if method == "POST" and path.endswith("/labels"):
+                return {}
+            if method == "PATCH":
+                return {}
+            if method == "DELETE":
+                return {}
+            if "/reviews" in path:
+                return [
+                    # bob: earlier, short body, substantive ONLY via inline
+                    # comments. With the inline read failing, bob must not
+                    # be judged a rubber stamp — the claim is held.
+                    {"user": {"login": "bob"}, "body": "Fix the null check.",
+                     "submitted_at": "2026-07-01T00:00:00Z"},
+                    {"user": {"login": "alice"}, "body": self.SUBSTANTIVE,
+                     "submitted_at": "2026-07-02T00:00:00Z"},
+                ]
+            if "/pulls/" in path and "/comments" in path:
+                return inline_api(path)
+            if path.startswith("/search/issues"):
+                return {"total_count": 0}
+            if path.endswith("/issues/73"):
+                return {"state": "open", "number": 73}
+            if path.endswith("/issues/42"):
+                return {"state": "open", "labels": [],
+                        "title": "Bounty #73 claim: review of rustchain-bounties PR #1396",
+                        "body": "reviewed the PR\nwallet RTC" + "a" * 40,
+                        "user": {"login": "alice"}}
+            raise AssertionError(f"unexpected API call: {method} {path}")
+
+        mod.api = fake_api
+        mod.main()
+        return posts
+
+    def test_reviews_403_holds_needs_human_not_crash(self):
+        """@Scottcjn simulation #1: a 403 (rate-limit) on the reviews read.
+        Before the fix only a 404 was handled, so the ApiError propagated
+        out of main() AFTER gate-processed had been added — every later run
+        and the backfill skipped the claim with no verdict, while main
+        itself labelled the same claim needs-human."""
+        mod = _gate()
+
+        def inline_ok(path):
+            return []
+
+        posts = self._bob_case(mod, inline_ok)
+        inner = mod.api
+
+        def api_403(path, method="GET", data=None, strict=False):
+            if "/reviews" in path:
+                raise mod.ApiError(f"GET {path} -> HTTP 403")
+            return inner(path, method, data, strict)
+
+        mod.api = api_403
+        mod.main()
+        held = [p for p in posts if "couldn't read reviews" in p]
+        self.assertTrue(held, f"403 reviews must hold needs-human, posts={posts}")
+        self.assertFalse(any("verified eligible" in p for p in posts), posts)
+        # The hold must NOT crash: main() returns, so gate-processed + the
+        # needs-human label were written instead of a red traceback.
+
+    def test_inline_comments_404_holds_needs_human(self):
+        """@Scottcjn simulation #2: bob's earlier review had only inline
+        comments; the inline read 404s. Before the fix the 404 collapsed to
+        [] and the gate approved alice as first reviewer on an unreadable
+        list. A 404 here means the endpoint is unreadable, so hold."""
+        mod = _gate()
+
+        def inline_404(path):
+            m = re.search(r"[?&]page=(\d+)", path)
+            if m and int(m.group(1)) > 1:
+                return []
+            raise mod.ApiError(f"GET {path} -> HTTP 404")
+
+        posts = self._bob_case(mod, inline_404)
+        held = [p for p in posts if "inline review comments" in p]
+        self.assertTrue(held, f"inline 404 must hold needs-human, posts={posts}")
+        self.assertFalse(any("verified eligible" in p for p in posts), posts)
+
+    def test_reviews_page_limit_raises_and_holds(self):
+        """@Scottcjn simulation #3: the reviews walk hits max_pages with a
+        full page. Before the fix it warned and judged the partial list —
+        the real first reviewer could hide past the cap. The cap now raises
+        ApiError (as #17232 does for the weekly-cap walks) and the claim is
+        held for a human."""
+        mod = _gate()
+        mod.NUM, mod.REPO, mod.TARGET = "42", "Scottcjn/rustchain-bounties", "Scottcjn/Rustchain"
+        posts = []
+        cap = mod._paginated.__defaults__[0] if mod._paginated.__defaults__ else 10
+
+        def full_pages(path, method="GET", data=None, strict=False):
+            if "/reviews" in path:
+                m = re.search(r"[?&]page=(\d+)", path)
+                page = int(m.group(1)) if m else 1
+                if page <= cap:
+                    return [{"user": {"login": "mallory"}, "body": "LGTM",
+                             "submitted_at": "2026-07-01T00:00:00Z"}] * 100
+                return []
+            if method == "POST" and path.endswith("/comments"):
+                posts.append(data["body"]); return {}
+            if method == "POST" and path.endswith("/labels"):
+                return {}
+            if method == "PATCH":
+                return {}
+            if method == "DELETE":
+                return {}
+            if "/pulls/" in path and "/comments" in path:
+                return []
+            if path.startswith("/search/issues"):
+                return {"total_count": 0}
+            if path.endswith("/issues/73"):
+                return {"state": "open", "number": 73}
+            if path.endswith("/issues/42"):
+                return {"state": "open", "labels": [],
+                        "title": "Bounty #73 claim: review of rustchain-bounties PR #1396",
+                        "body": "reviewed the PR\nwallet RTC" + "a" * 40,
+                        "user": {"login": "alice"}}
+            raise AssertionError(f"unexpected API call: {method} {path}")
+
+        mod.api = full_pages
+        mod.main()
+        held = [p for p in posts if "couldn't read reviews" in p]
+        self.assertTrue(held,
+                        f"page-cap raise must hold needs-human, posts={posts}")
+        self.assertFalse(any("verified eligible" in p for p in posts), posts)
+
 
 if __name__ == "__main__":
     unittest.main()
