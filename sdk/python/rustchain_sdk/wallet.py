@@ -8,7 +8,9 @@ import hmac
 import json
 import os
 import secrets
+import re
 import struct
+import warnings
 from typing import List, Optional, Dict, Any, Tuple
 
 # BIP39 word list (first 512 words from standard BIP39 wordlist - sufficient for demo)
@@ -154,6 +156,9 @@ _BIP39_WORDLIST: List[str] = [
 ]
 
 
+_ADDRESS_RE = re.compile(r"RTC[0-9a-fA-F]{40}|bcn_[A-Za-z0-9_]+")
+
+
 def _to_words(data: bytes, wordlist: List[str], count: Optional[int] = None) -> List[str]:
     """Convert raw bytes to BIP39-style words."""
     if count is None:
@@ -208,7 +213,7 @@ class RustChainWallet:
         print(wallet.seed_phrase)  # ["abandon", "ability", ...]
 
         # Sign a transfer payload
-        signature = wallet.sign_transfer("recipient_address", 1000)
+        signature = wallet.sign_transfer("RTCrecipient123", 1000)
         print(signature)  # hex-encoded Ed25519 signature
 
         # Export/Import
@@ -317,10 +322,19 @@ class RustChainWallet:
             A RustChainWallet instance.
 
         Raises:
-            ValueError: If the word list is invalid.
+            ValueError: If the word count is invalid or a word is not a string.
+                Words missing from the bundled (partial) wordlist only warn.
         """
         if len(words) not in (12, 24):
             raise ValueError("Seed phrase must be 12 or 24 words")
+
+        for word in words:
+            if not isinstance(word, str):
+                raise ValueError(f"Unknown seed word: {word!r}")
+            if word not in _BIP39_WORDLIST:
+                # Bundled list is only a subset of the official 2048 words,
+                # so warn instead of rejecting valid standard BIP39 phrases.
+                warnings.warn(f"Seed word not in bundled wordlist: {word!r}")
 
         # Re-derive seed from words
         seed = _hmac_sha512(b"mnemonic", " ".join(words).encode("utf-8"))
@@ -383,14 +397,35 @@ class RustChainWallet:
         Create a signed transfer payload for the RustChain network.
 
         Args:
-            to_address: Recipient wallet address.
-            amount: Amount to transfer (in smallest units).
-            fee: Transaction fee (in smallest units).
+            to_address: Recipient address: RTC + 40 hex, or bcn_ + [A-Za-z0-9_]+.
+            amount: Amount to transfer (in smallest units), a positive integer.
+            fee: Transaction fee (in smallest units), a non-negative integer.
 
         Returns:
             A dict containing the transfer payload with signature.
+
+        Raises:
+            ValueError: If any argument is invalid. The signed payload is
+                colon-delimited, so a recipient containing ':' (or other
+                non-alphanumeric characters) shifts the field boundaries:
+                the signed bytes then parse as a different (recipient,
+                amount, fee, timestamp) tuple than the user approved.
+                Negative amounts/fees would sign value-creating transfers.
         """
         import time
+
+        if (
+            not isinstance(to_address, str)
+            or not to_address
+            or not _ADDRESS_RE.fullmatch(to_address)
+        ):
+            raise ValueError(
+                "to_address must be a RTC+40 hex or bcn_... address"
+            )
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ValueError("amount must be a positive integer (smallest units)")
+        if isinstance(fee, bool) or not isinstance(fee, int) or fee < 0:
+            raise ValueError("fee must be a non-negative integer (smallest units)")
 
         timestamp = int(time.time())
         payload = f"{self._address}:{to_address}:{amount}:{fee}:{timestamp}".encode()
@@ -451,11 +486,22 @@ class RustChainWallet:
 
         Returns:
             A RustChainWallet instance.
+
+        Raises:
+            ValueError: If the export version is unknown, or the seed phrase
+                does not derive the exported address (corrupted backup).
         """
         if data.get("version") != 1:
             raise ValueError(f"Unknown export version: {data.get('version')}")
 
-        return cls.from_seed_phrase(data["seed_phrase"])
+        wallet = cls.from_seed_phrase(data["seed_phrase"])
+        expected_address = data.get("address")
+        if expected_address is not None and wallet.address != expected_address:
+            raise ValueError(
+                f"Seed phrase does not match exported address: "
+                f"expected {expected_address}, derived {wallet.address}"
+            )
+        return wallet
 
     def __repr__(self) -> str:
         return f"RustChainWallet(address={self._address!r})"

@@ -65,8 +65,14 @@ def wallet_group():
 )
 def wallet_create(words: int, as_json: bool):
     """Create a new RustChain wallet with BIP39 seed phrase."""
+    if words not in (12, 24):
+        click.echo(
+            f"❌  Error creating wallet: --words must be 12 or 24, got {words}",
+            err=True,
+        )
+        sys.exit(1)
     try:
-        wallet = RustChainWallet.create(strength=words * 8 + 4)
+        wallet = RustChainWallet.create(strength=128 if words == 12 else 256)
         if as_json:
             click.echo(json.dumps(wallet.export(), indent=2))
         else:
@@ -194,7 +200,7 @@ async def _wallet_send(
                 click.echo(f"   Fee:      {fee} RTC")
                 click.echo(f"   Status:   {status}")
                 click.echo(f"   TX Hash:  {tx_hash}")
-    except RustChainError as e:
+    except (RustChainError, ValueError) as e:
         click.echo(f"❌  Error: {e}", err=True)
         sys.exit(1)
 
@@ -390,7 +396,7 @@ async def _attest(wallet_address: str, seed_phrase: list, node: str, as_json: bo
             click.echo(f"✅  Attestation submitted!")
             click.echo(f"   Result: {json.dumps(submit_result)}")
 
-    except RustChainError as e:
+    except (RustChainError, ValueError) as e:
         click.echo(f"❌  Error: {e}", err=True)
         sys.exit(1)
 
