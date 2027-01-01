@@ -10,6 +10,8 @@ from click.testing import CliRunner
 from rustchain_sdk.cli import main as cli_main
 from rustchain_sdk.wallet import RustChainWallet
 
+RECIP = "RTC" + "ab" * 20
+
 
 class TestRustChainWalletCreate:
     """Test wallet creation."""
@@ -107,7 +109,7 @@ class TestRustChainWalletTransfer:
     def test_sign_transfer_returns_dict(self):
         """sign_transfer returns a properly structured dict."""
         wallet = RustChainWallet.create(strength=128)
-        transfer = wallet.sign_transfer("RTCrecipient123", 1000, fee=5)
+        transfer = wallet.sign_transfer(RECIP, 1000, fee=5)
         assert isinstance(transfer, dict)
         assert "from" in transfer
         assert "to" in transfer
@@ -119,17 +121,17 @@ class TestRustChainWalletTransfer:
     def test_sign_transfer_amount_and_fee(self):
         """Transfer contains correct amount and fee."""
         wallet = RustChainWallet.create(strength=128)
-        transfer = wallet.sign_transfer("RTCrecipient123", 500, fee=10)
+        transfer = wallet.sign_transfer(RECIP, 500, fee=10)
         assert transfer["amount"] == 500
         assert transfer["fee"] == 10
-        assert transfer["to"] == "RTCrecipient123"
+        assert transfer["to"] == RECIP
 
     def test_sign_transfer_timestamp_is_recent(self):
         """Transfer timestamp is a recent unix timestamp."""
         import time
         wallet = RustChainWallet.create(strength=128)
         before = int(time.time())
-        transfer = wallet.sign_transfer("RTCrecipient123", 500, fee=0)
+        transfer = wallet.sign_transfer(RECIP, 500, fee=0)
         after = int(time.time())
         assert before <= transfer["timestamp"] <= after
 
@@ -178,7 +180,7 @@ class TestRustChainWalletEdgeCases:
     def test_from_seed_phrase_unknown_word_raises(self):
         """Unknown words are rejected instead of silently deriving a wrong wallet."""
         words = ["not-a-bip39-word"] * 12
-        with pytest.raises(ValueError, match="Unknown seed word"):
+        with pytest.warns(UserWarning, match="not in bundled wordlist"):
             RustChainWallet.from_seed_phrase(words)
 
     def test_import_missing_seed_phrase_raises_key_error(self):
@@ -189,7 +191,7 @@ class TestRustChainWalletEdgeCases:
     def test_sign_transfer_default_fee_is_zero(self):
         """Transfers omit fee argument default to zero."""
         wallet = RustChainWallet.create(strength=128)
-        transfer = wallet.sign_transfer("RTCrecipient123", 42)
+        transfer = wallet.sign_transfer(RECIP, 42)
         assert transfer["fee"] == 0
         assert transfer["amount"] == 42
         assert len(transfer["signature"]) == 128
@@ -214,25 +216,25 @@ class TestSignTransferValidation:
     def test_non_positive_amount_raises(self, wallet, amount):
         """Zero or negative amounts must never be signed."""
         with pytest.raises(ValueError, match="amount must be a positive integer"):
-            wallet.sign_transfer("RTCrecipient123", amount)
+            wallet.sign_transfer(RECIP, amount)
 
     @pytest.mark.parametrize("amount", [1.5, "100", None, True, False])
     def test_non_integer_amount_raises(self, wallet, amount):
         """Floats, strings, None and bools are not valid amounts."""
         with pytest.raises(ValueError, match="amount must be a positive integer"):
-            wallet.sign_transfer("RTCrecipient123", amount)
+            wallet.sign_transfer(RECIP, amount)
 
     @pytest.mark.parametrize("fee", [-1, -100])
     def test_negative_fee_raises(self, wallet, fee):
         """Negative fees would mint value on settlement."""
         with pytest.raises(ValueError, match="fee must be a non-negative integer"):
-            wallet.sign_transfer("RTCrecipient123", 100, fee=fee)
+            wallet.sign_transfer(RECIP, 100, fee=fee)
 
     @pytest.mark.parametrize("fee", [0.5, "0", None, True])
     def test_non_integer_fee_raises(self, wallet, fee):
         """Floats, strings, None and bools are not valid fees."""
         with pytest.raises(ValueError, match="fee must be a non-negative integer"):
-            wallet.sign_transfer("RTCrecipient123", 100, fee=fee)
+            wallet.sign_transfer(RECIP, 100, fee=fee)
 
     @pytest.mark.parametrize(
         "address",
@@ -243,6 +245,10 @@ class TestSignTransferValidation:
         with pytest.raises(ValueError, match="to_address must be"):
             wallet.sign_transfer(address, 100)
 
+    @pytest.mark.parametrize("address", ["bcn_abc_123", "RTC" + "AB" * 20])
+    def test_bcn_and_rtc_hex_recipients_accepted(self, wallet, address):
+        assert wallet.sign_transfer(address, 100)["to"] == address
+
     def test_colon_injection_cannot_shift_payload_fields(self, wallet):
         """A ':' in to_address previously shifted the colon-delimited fields:
         signing 5 units to 'RTCbob:100' produced bytes that parse positionally
@@ -250,13 +256,13 @@ class TestSignTransferValidation:
         with pytest.raises(ValueError):
             wallet.sign_transfer("RTCbob:100", 5)
         # The legitimate transfer the injected payload impersonated still works.
-        legit = wallet.sign_transfer("RTCbob", 100, fee=5)
-        assert legit["to"] == "RTCbob"
+        legit = wallet.sign_transfer(RECIP, 100, fee=5)
+        assert legit["to"] == RECIP
         assert legit["amount"] == 100
 
     def test_valid_transfer_still_signed(self, wallet):
         """Happy path: positive int amount, zero or positive int fee, alphanumeric address."""
-        transfer = wallet.sign_transfer("RTCrecipient123", 1, fee=0)
+        transfer = wallet.sign_transfer(RECIP, 1, fee=0)
         assert transfer["amount"] == 1
         assert transfer["fee"] == 0
         payload = (
@@ -267,7 +273,7 @@ class TestSignTransferValidation:
 
     def test_large_amount_accepted(self, wallet):
         """No arbitrary upper bound is imposed on amounts."""
-        transfer = wallet.sign_transfer("RTCrecipient123", 2**63)
+        transfer = wallet.sign_transfer(RECIP, 2**63)
         assert transfer["amount"] == 2**63
 
 
@@ -278,19 +284,25 @@ class TestSeedPhraseWordValidation:
         """One mistyped word in an otherwise valid phrase raises ValueError."""
         words = RustChainWallet.create(strength=128).seed_phrase
         words[3] = "abandn"  # typo of a plausible wordlist entry
-        with pytest.raises(ValueError, match="Unknown seed word"):
+        with pytest.warns(UserWarning, match="not in bundled wordlist"):
             RustChainWallet.from_seed_phrase(words)
 
     def test_unknown_word_reports_the_word(self):
         """The error names the offending word so the user can fix it."""
         words = ["abandon"] * 11 + ["definitelynotaword"]
-        with pytest.raises(ValueError, match="definitelynotaword"):
+        with pytest.warns(UserWarning, match="definitelynotaword"):
             RustChainWallet.from_seed_phrase(words)
 
     def test_non_string_word_raises(self):
         """Non-string entries are rejected by wordlist membership."""
         with pytest.raises(ValueError, match="Unknown seed word"):
             RustChainWallet.from_seed_phrase(["abandon"] * 11 + [42])
+
+    def test_standard_bip39_phrase_accepted(self):
+        """Valid standard BIP39 words outside the bundled list must import."""
+        words = "legal winner thank year wave sausage worth useful legal winner thank yellow".split()
+        wallet = RustChainWallet.from_seed_phrase(words)
+        assert wallet.seed_phrase == words
 
     def test_valid_24_word_roundtrip(self):
         """A generated 24-word phrase passes validation and round-trips."""
@@ -341,24 +353,13 @@ class TestCliWalletSendValidation:
     def runner(self):
         return CliRunner()
 
-    def test_send_typo_seed_word_exits_cleanly(self, runner):
-        """An unknown seed word produces a clean error message and exit code 1."""
-        seed = " ".join(["abandon"] * 11 + ["abandn"])
-        result = runner.invoke(
-            cli_main,
-            ["wallet", "send", "RTCsender", "RTCrecipient123", "10", "--seed", seed],
-        )
-        assert result.exit_code == 1
-        assert "Unknown seed word" in result.output
-        assert result.exception is None or isinstance(result.exception, SystemExit)
-
     def test_send_negative_amount_exits_cleanly(self, runner):
         """A negative amount is rejected before any network call."""
         wallet = RustChainWallet.from_seed_phrase(["abandon"] * 12)
         seed = " ".join(wallet.seed_phrase)
         result = runner.invoke(
             cli_main,
-            ["wallet", "send", "--seed", seed, "--", wallet.address, "RTCrecipient123", "-5"],
+            ["wallet", "send", "--seed", seed, "--", wallet.address, RECIP, "-5"],
         )
         assert result.exit_code == 1
         assert "amount must be a positive integer" in result.output

@@ -8,7 +8,9 @@ import hmac
 import json
 import os
 import secrets
+import re
 import struct
+import warnings
 from typing import List, Optional, Dict, Any, Tuple
 
 # BIP39 word list (first 512 words from standard BIP39 wordlist - sufficient for demo)
@@ -152,6 +154,9 @@ _BIP39_WORDLIST: List[str] = [
     "logic", "lonely", "loose", "lottery", "lounge", "love", "loyal", "luck",
     "lucky", "luggage", "lumber", "lunar", "lunch", "luxury", "lyrics", "machine",
 ]
+
+
+_ADDRESS_RE = re.compile(r"RTC[0-9a-fA-F]{40}|bcn_[A-Za-z0-9_]+")
 
 
 def _to_words(data: bytes, wordlist: List[str], count: Optional[int] = None) -> List[str]:
@@ -317,16 +322,19 @@ class RustChainWallet:
             A RustChainWallet instance.
 
         Raises:
-            ValueError: If the word count is invalid or any word is not in
-                the BIP39 wordlist. Rejecting unknown words prevents a typo
-                from silently deriving a different (unrecoverable) wallet.
+            ValueError: If the word count is invalid or a word is not a string.
+                Words missing from the bundled (partial) wordlist only warn.
         """
         if len(words) not in (12, 24):
             raise ValueError("Seed phrase must be 12 or 24 words")
 
         for word in words:
-            if word not in _BIP39_WORDLIST:
+            if not isinstance(word, str):
                 raise ValueError(f"Unknown seed word: {word!r}")
+            if word not in _BIP39_WORDLIST:
+                # Bundled list is only a subset of the official 2048 words,
+                # so warn instead of rejecting valid standard BIP39 phrases.
+                warnings.warn(f"Seed word not in bundled wordlist: {word!r}")
 
         # Re-derive seed from words
         seed = _hmac_sha512(b"mnemonic", " ".join(words).encode("utf-8"))
@@ -389,8 +397,7 @@ class RustChainWallet:
         Create a signed transfer payload for the RustChain network.
 
         Args:
-            to_address: Recipient wallet address (non-empty ASCII
-                alphanumeric string).
+            to_address: Recipient address: RTC + 40 hex, or bcn_ + [A-Za-z0-9_]+.
             amount: Amount to transfer (in smallest units), a positive integer.
             fee: Transaction fee (in smallest units), a non-negative integer.
 
@@ -410,10 +417,10 @@ class RustChainWallet:
         if (
             not isinstance(to_address, str)
             or not to_address
-            or not (to_address.isascii() and to_address.isalnum())
+            or not _ADDRESS_RE.fullmatch(to_address)
         ):
             raise ValueError(
-                "to_address must be a non-empty ASCII alphanumeric address"
+                "to_address must be a RTC+40 hex or bcn_... address"
             )
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise ValueError("amount must be a positive integer (smallest units)")
